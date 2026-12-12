@@ -69,6 +69,22 @@ Fees (illustrative, all adjustable by vote): a 2% protocol fee on rent is burned
 
 Transactions stay small on purpose: Merkle proofs travel off-chain between machine and checker, and only roots, hashes and verdicts go on-chain.
 
+### Why not the ESCROW contract
+
+Qubic already has an [ESCROW contract](https://github.com/qubic/core/blob/main/src/contracts/Escrow.h) (contract index 27). It is a two-party swap: one side offers QU and up to four assets, the other accepts, and both halves move at once. That suits trades, not rentals, so QRig holds its own escrow.
+
+| QRig needs | ESCROW offers |
+|---|---|
+| Rent released one slot at a time, only when that slot's challenge passed | One settlement, all at once, when the deal is accepted |
+| Refunds for failed, missed or unstarted slots | Cancel the whole deal, or none of it |
+| Bonds that can be slashed for failures or overturned verdicts | No bonds or penalties |
+| The challenge fee split between checker and keeper | Two parties only |
+| Rentals that last days or weeks | Deals expire after 4 epochs; at most 8 open per user |
+
+Sending QRig's money through ESCROW would add its fees (250,000 QU per deal, plus 1% of the QU on each side) and a contract call per payment. QRig would still have to make every pass/fail decision itself.
+
+ESCROW still works alongside QRig. People can already use it to swap QRIG shares for QU, with no changes to either contract. If rentals ever become tradeable assets, so a renter could resell unused hours, ESCROW is the natural place for that trade.
+
 ## How it connects to QGraft
 
 - **Training runs.** QGraft's training bounties and milestone-funded training rent GPUs here, so money spent building the home-grown model stays in QU.
