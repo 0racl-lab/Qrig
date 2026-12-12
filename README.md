@@ -92,6 +92,34 @@ ESCROW still works alongside QRig. People can already use it to swap QRIG shares
 - **Fiat prices for convenience.** Apps can show prices in USD or GBP using Qubic's Price oracle and the FX rates from [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md); payment stays in QU.
 - **Data stays off-chain.** Training jobs use tools like Hugging Face's `datasets` inside the rented machine; the contracts only see hashes of manifests and checkpoints.
 
+## Job templates
+
+QRig rents a bare machine by the hour. Job templates are an optional layer on top: ready-made container images, each published by hash, for the work QGraft needs done. A renter picks a template and a machine; the job's output comes back pinned by hash, so Evaluate nodes can check it. That gives providers demand from day one: QGraft's own architecture sweeps, coder-model training and evaluation.
+
+```
+           ┌─────────────── QRig: hourly slots, matrix challenge, escrow ───────────────┐
+renter ──► │  Train template        Env-build template       Rollout/serve template      │
+           │  (NanoGPT Pro fork)    (Skill2Env, CPU)         (vLLM + FlashSampling)      │
+           └──────┬───────────────────────┬───────────────────────────┬──────────────────┘
+                  ▼                       ▼                           ▼
+            checkpoint hash         task folders by hash         rollouts / answers
+                  └──────────► Evaluate nodes (2–3 re-run, compare) ◄─┘
+```
+
+| Template | Built on | Runs on | Output | Checked by |
+|---|---|---|---|---|
+| **Train** | [NanoGPT Pro](https://github.com/math-ai-org/nanogptpro), forked to add QGraft's ternary BitLinear layer | Class 1–3 GPUs; tuned for 8×80 GB nodes | Checkpoint hash | Evaluate nodes, scores within a tolerance |
+| **Env-build** | [Skill2Env](https://github.com/NVlabs/Skill2Env) (Apache-2.0) | CPU nodes with Docker; no GPU | Task folders by hash | Re-running each task's `test.sh` against its reference solution |
+| **Rollout / serve** | vLLM with [FlashSampling](https://github.com/FlashSampling/FlashSampling) (Apache-2.0) | NVIDIA GPUs | Rollouts and RL data | Sampled re-runs, statistical |
+
+**Train.** NanoGPT Pro trains and evaluates nanoGPT-style models across many attention types (MHA with RoPE, ALiBi or GRAPE; GQA, MQA, MLA, TPA; DeltaNet, Mamba and others), with FineWeb-Edu and OpenWebText data prep and a bridge to the EleutherAI evaluation harness. QGraft would use it for architecture bake-offs: one job per architecture, same size, same shards by hash, same token budget. Its kernels run in fp32/bf16, so scores from two GPUs agree only approximately; the bit-exact check happens later, on the ternary checkpoint on CPU. Its licence needs confirming before forking.
+
+**Env-build.** Skill2Env turns Agent Skills into terminal tasks, each with a Dockerfile, a `test.sh`, a rubric and a reference solution. Skills written for QPI (its rules, contract patterns and procedure conventions) become tasks whose tests compile the code and run the contract harness; RL jobs on rented GPUs then train against them. Two rules: only `test.sh` decides payouts (the rubric is for human review), and because generation uses a commercial coding agent, these tasks feed training only. They never decide lineage grafts, whose hidden tests must not come from commercial models. Swapping the creator agent for an open model would lift that limit.
+
+**Rollout / serve.** FlashSampling fuses token sampling into the model's last matrix multiply, so the full logits tensor never goes to GPU memory; its authors report up to about 10% lower time per token for small models in vLLM. RL spends much of its time generating samples, so this stretches every rented hour. Its exactness is statistical, not bit-identical across GPUs, so it's for speed, not for answers peers must reproduce. Its Gumbel-max structure (add seeded noise, take the maximum) is worth copying into QGraft's integer CPU sampler: with noise derived from the session, position and token, a peer can replay exactly which token was sampled.
+
+**On-chain.** The contract needs no new logic: templates live off-chain, and a booking would only record the template hash next to the machine (a field to add). Payment, challenges and settlement work exactly as for a bare machine.
+
 ## Hard parts
 
 - **A challenge proves capability at one moment, not full attention all hour.** Challenges catch machines that are offline, too slow or faking results. They can't prove the renter had the GPU to itself all slot. Bonds, reputation, complaints and early termination cover the gap.
@@ -111,7 +139,8 @@ ESCROW still works alongside QRig. People can already use it to swap QRIG shares
 
 1. **Listings and escrow.** Bonds, booking, access hand-over, reputation, and settlement without challenges while the checker pool is small.
 2. **Challenges.** Hourly matrix challenges with bonded checkers and computor disputes, after calibrating matrix sizes on real GPUs.
-3. **Confidential tier.** GPUs with confidential-computing modes for sensitive training data.
+3. **Job templates.** Train, env-build and rollout images published by hash, with Evaluate jobs checking their outputs.
+4. **Confidential tier.** GPUs with confidential-computing modes for sensitive training data.
 
 ## Files
 
