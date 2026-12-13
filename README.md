@@ -120,11 +120,94 @@ renter ──► │  Train template        Env-build template       Rollout/ser
 
 **On-chain.** The contract needs no new logic: templates live off-chain, and a booking would only record the template hash next to the machine (a field to add). Payment, challenges and settlement work exactly as for a bare machine.
 
+## Beyond LLMs
+
+Nothing in QRig is tied to language models. The hourly challenge proves the GPU is real and fast, whatever the renter runs on it, and a job template is just a container image pinned by hash. Only QGraft's chat market (sessions, per-reply receipts, ternary determinism) is LLM-specific. QGraft is QRig's first and largest customer, not its limit.
+
+What decides whether a workload can be sold with guarantees is **how its result can be checked**:
+
+| Class | How it's checked | Examples | What protects the client |
+|---|---|---|---|
+| **Bit-exact** | Re-run it; the hashes match | QGraft's ternary inference, the matrix challenge, integer pipelines | Any peer can prove a wrong result |
+| **Within a tolerance** | Re-run a sample; results must agree closely | Protein folding, float GPU inference, image generation, model evaluation | Sampled re-runs by bonded Evaluate nodes |
+| **Cheap to check, costly to find** | Score the answer, don't redo the search | Protein design, docking searches, optimisation | Anyone can score the claimed result |
+| **Not checkable** | Redundancy and reputation only | Long chaotic simulations, such as molecular dynamics | The hourly challenge and the provider's track record |
+
+Protein folding is in the second class, and protein design in the third. Both fit.
+
+### The Fold template
+
+| | |
+|---|---|
+| **Model** | [Boltz](https://github.com/jwohlwend/boltz) (code and weights under MIT, free for commercial use) or [OpenFold3](https://github.com/aqlaboratory/openfold-3) (Apache-2.0, with open weights and training data). Not AlphaFold 3: its code is non-commercial and its weights are for academic researchers only, so it can't be resold as a service. Confirm each licence before pinning a version. |
+| **Image** | The model, its weights and a runner script, published by hash. The runner fixes the random seed for every prediction and writes a result manifest. |
+| **Databases** | Folding pipelines usually need large sequence-alignment databases, often hundreds of GB. Providers cache a snapshot, published by hash, so jobs don't download it. Both models can call a public alignment server instead (Boltz's `--use_msa_server`, for example), but that sends the sequences off the machine, so the template turns it off for private jobs. |
+| **Input** | A job file: sequences (proteins, plus any ligands or nucleic acids), seeds and options, pinned by hash. |
+| **Output** | Predicted structures (mmCIF or PDB files), per-structure confidence scores, and a result manifest listing every file with its SHA-256. |
+| **Machine** | Class 2–3 GPUs with enough memory for the largest complex in the job. Machines advertise which templates and database snapshots they have ready. |
+
+### A folding job, step by step
+
+**Before any job: the provider gets Fold-ready**
+
+1. **List the machine** as for any rental: provider bond, machine bond, GPU details, hourly price, challenge key.
+2. **Install the template and cache the databases,** then run the template's self-test: fold a public reference set and post the result manifest. An Evaluate node compares it with the reference structures. If they agree within the tolerance, the machine is marked **Fold-ready** for that template and database snapshot. Renters filter on this mark.
+
+**The client books and submits**
+
+3. **Prepare the job.** The client writes the job file and runs a quick estimate (the template's dry-run mode, or one test fold) to see how many hourly slots it needs.
+4. **Choose a check mode:**
+   - **Public check.** A bonded Evaluate node re-folds a random sample of the inputs. The client gets an independent guarantee; the sampled sequences are seen by that node.
+   - **Private check.** No third party sees any sequence. The client checks the sample itself, or names its own Evaluate node. The hourly challenge still proves the machine was real and running.
+5. **Book.** The client books slots on a Fold-ready machine, recording the template hash, the database snapshot hash and the job file hash. Escrow locks the rent, the challenge fees and, in public-check mode, the Evaluate fee. A small part of the rent is held back until the result is accepted (see below).
+6. **Hand over the job.** The provider confirms access as usual. The client uploads the job file over the access channel, encrypted to the machine's key. Only its hash is on-chain.
+
+**The provider runs it**
+
+7. **Run.** The machine starts the pinned image on the job file. Hourly matrix challenges run alongside, and slots are paid as they pass, exactly as for a bare rental.
+8. **Commit the result.** When the job finishes, the provider encrypts every output to the client's key, stores them for collection, and posts the result manifest's hash on-chain. That commits the provider to exactly these files.
+
+**Checking and delivery: the exchange**
+
+9. **Sample check.** From tick entropy the contract picks which inputs to re-check, so the provider can't predict them. In public-check mode the Evaluate node re-folds those inputs with the same image, databases and seeds, and compares each structure with the provider's using a structure-similarity score (for example TM-score or RMSD) against the template's threshold, plus agreement of the confidence scores. Thresholds are starting values, calibrated per template on real GPUs.
+10. **Collect.** The client downloads the encrypted outputs, decrypts them and hashes them. If they match the posted manifest, delivery is proven. If a file is missing or doesn't match, the mismatch itself is the evidence.
+11. **Release.** When the sample check passes and the manifest matches, the holdback goes to the provider. Payment, minus the burned protocol fee: the provider gets the rent, the checker and keeper the challenge fees, the Evaluate node its fee. The client keeps the structures and owns them outright; the template's licence covers the model, not the outputs.
+
+**When something goes wrong**
+
+| Problem | What happens |
+|---|---|
+| A challenge fails or is missed | That slot is refunded and the provider loses three slots' rent from its bond, as for any rental |
+| No result manifest by the end of the booking | The holdback is refunded and the provider is penalised from its bond |
+| Delivered files don't match the manifest | Provable from the hashes: the holdback is refunded and the machine bond is slashed |
+| The sample re-fold disagrees beyond the threshold | A second and third Evaluate node re-fold the same inputs. If the majority disagree with the provider, the client is refunded and the provider slashed; if they agree with the provider, the first evaluator loses its bond stake |
+| The client dislikes the predictions, but the check passed | No refund. The model is pinned by hash, so prediction quality is the model's, not the provider's |
+
+### On-chain additions
+
+The hourly machinery already exists. Result exchange needs a few additions to the contract (not yet in `QRig.h`):
+
+| Procedure | What it does |
+|---|---|
+| `Book` (extended) | Also records the template hash, database snapshot hash, job file hash, check mode and holdback |
+| `SubmitResult` | Provider posts the result manifest hash |
+| `PickSample` | Draws the inputs to re-check from tick entropy |
+| `AttestResult` | Evaluate node posts pass or fail for the sample; escalates to more nodes on a fail |
+| `ConfirmDelivery` / `DisputeDelivery` | Client confirms the files matched, or posts the mismatching hash as evidence |
+| `ReleaseHoldback` | Pays or refunds the held-back amount once checks and delivery settle, or after a timeout |
+| `CertifyTemplate` | Records a machine as ready for a template and database snapshot after its self-test passes |
+
+Evaluate nodes would register with a bond, like checkers, and be paid per job. Like everything else here, the contract sees only hashes and verdicts; sequences and structures never touch the chain.
+
+### Later: a protein design lineage
+
+Design fits QGraft's lineage pattern. A lineage would name a target, a pinned scoring template and a hidden test set. Miners submit candidate sequences with a deposit. Evaluate nodes score them with the pinned template, which takes GPUs, so scoring runs on bonded Evaluate nodes rather than on computors. Candidates that beat the current best join a public, royalty-earning library, and anyone can re-score them. The open questions are whether model scores track real lab results closely enough to be worth paying for, and who pays for wet-lab validation.
+
 ## Hard parts
 
 - **A challenge proves capability at one moment, not full attention all hour.** Challenges catch machines that are offline, too slow or faking results. They can't prove the renter had the GPU to itself all slot. Bonds, reputation, complaints and early termination cover the gap.
 - **Calibration.** Matrix sizes per performance class must be tuned so honest GPUs finish comfortably inside the window and weaker ones can't. That needs benchmarks on real hardware.
-- **Renter data on someone else's machine.** As with any cloud, the renter trusts the provider with their data. A later tier could use GPUs with confidential-computing modes.
+- **Renter data on someone else's machine.** As with any cloud, the renter trusts the provider with their data. This matters most for private work such as unpublished drug-discovery sequences, which is why folding jobs offer a private check mode. A later tier could use GPUs with confidential-computing modes.
 - **Subjective problems.** "It was slow" or "the network dropped" can't be proven on-chain. Paying slot by slot keeps little at stake at once, and renters can leave and complain.
 - **Competition.** Established decentralised GPU markets already exist. QRig's edge is Qubic-native payment, a verifiable challenge with cheap checking, and built-in demand from QGraft.
 
@@ -140,7 +223,8 @@ renter ──► │  Train template        Env-build template       Rollout/ser
 1. **Listings and escrow.** Bonds, booking, access hand-over, reputation, and settlement without challenges while the checker pool is small.
 2. **Challenges.** Hourly matrix challenges with bonded checkers and computor disputes, after calibrating matrix sizes on real GPUs.
 3. **Job templates.** Train, env-build and rollout images published by hash, with Evaluate jobs checking their outputs.
-4. **Confidential tier.** GPUs with confidential-computing modes for sensitive training data.
+4. **Verified jobs beyond LLMs.** The Fold template, Evaluate nodes and result exchange: `SubmitResult`, sample checks, delivery and holdback.
+5. **Confidential tier.** GPUs with confidential-computing modes for sensitive training data.
 
 ## Files
 
