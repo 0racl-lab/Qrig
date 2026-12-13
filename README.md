@@ -199,6 +199,68 @@ The hourly machinery already exists. Result exchange needs a few additions to th
 
 Evaluate nodes would register with a bond, like checkers, and be paid per job. Like everything else here, the contract sees only hashes and verdicts; sequences and structures never touch the chain.
 
+### Second example: zero-knowledge proof generation
+
+ZK proving is the cleanest fit of all, because **the result checks itself**. A zero-knowledge proof shows that a program ran correctly on some input, and checking the proof takes milliseconds while making it takes minutes of GPU work. There's no sampling and no tolerance: a proof is valid or it isn't, and anyone can check.
+
+**Who buys proofs.** Rollups proving their blocks, bridges proving another chain's state, and apps proving off-chain computation (game results, audits, private credentials). General-purpose zkVMs such as [RISC Zero](https://github.com/risc0/risc0) and [SP1](https://github.com/succinctlabs/sp1) prove ordinary Rust programs compiled to RISC-V, so a provider needs one GPU prover per zkVM, not one per customer.
+
+**Per-job, not per-hour.** Proof buyers want a proof by a deadline, not machine hours. So ZK work uses a job booking instead of an hourly one: the client escrows a price per proof, and the first valid proof before the deadline takes it. The hourly challenge isn't needed, because the proof is the proof of service.
+
+**A proof job, step by step**
+
+1. **Provider gets Prove-ready.** It lists the machine as usual, installs a pinned prover image for each zkVM it supports, and passes a self-test: proving a reference program, whose proof the template's verifier accepts.
+2. **Client posts the job.** The program (its compiled image ID, which every zkVM derives by hash), the input's hash, the zkVM and its version, a deadline and a price. The price and a small verification fee go into escrow.
+3. **Input hand-over.** The client sends the input to the chosen provider, encrypted to its key. Unlike folding, there's usually no public alternative: the prover must see the input to prove anything about it. Zero knowledge hides the input from verifiers, not from the prover. For secret inputs the client should prove on its own hardware or use the confidential tier.
+4. **Prove.** The provider runs the pinned prover on the program and input.
+5. **Submit.** The provider posts the proof's hash on-chain and publishes the proof itself, typically from a few hundred bytes to a few hundred kilobytes, to the client and to the verifier nodes.
+6. **Verify.** Bonded verifier nodes run the zkVM's verifier against the program ID, the claimed output and the proof, and attest pass or fail. Verification is deterministic, so any wrong attestation is provable by anyone re-running the verifier: the lying node loses its bond. Whether a QPI contract could verify such proofs directly on computors is untested, so verifier nodes come first.
+7. **Settle.** A valid proof before the deadline releases the price to the provider and the fee to the verifiers, minus the burned protocol fee. The client now holds a proof it can post wherever it needs: on its rollup, a bridge contract, or anywhere else.
+
+| Problem | What happens |
+|---|---|
+| No valid proof by the deadline | The client is refunded; the provider that took the job loses a penalty from its bond |
+| An invalid proof is submitted | Verifiers reject it; the provider is penalised and the job reopens if time remains |
+| A verifier attests falsely | Anyone re-runs the verifier and disputes; the verifier is slashed |
+
+**Contract additions:** a job booking type (`PostJob`, `ClaimJob`, `SubmitProof`, `AttestProof`, `SettleJob`), alongside the hourly rentals. The same job type would also suit other self-checking work.
+
+**Competition and Qubic's angle.** Proof markets already exist, such as RISC Zero's Boundless. QRig's possible edge is Qubic-native demand. One example: a bridge that wanted to prove Qubic's quorum signatures and state to another chain's contracts would need exactly this kind of proving, paid in QU. ZK on Qubic is community discussion today, not core-team work, so treat this as a direction rather than a plan.
+
+### Commercial uses
+
+The same machinery (pinned job templates, outputs by hash, and a check matched to how the result can be verified) covers a wide range of paid work. Roughly in order of fit:
+
+**Strong fits**
+
+| Use case | Who pays | How it's checked | Why it fits |
+|---|---|---|---|
+| **ZK proof generation** | Rollups, bridges, ZK apps | The proof verifies in milliseconds | Checkable by construction; crypto-native buyers; GPU-heavy |
+| **Batch AI jobs**: embeddings, document extraction, classification, dataset translation | SaaS teams, data teams, anyone building search over their own documents | Re-run a random sample; outputs match or sit within a tolerance | Reuses QGraft's re-check machinery; ternary embeddings could even run bit-exact on CPU nodes |
+| **Pay-for-accuracy fine-tuning** | Businesses wanting a model tuned on their data | The client keeps a hidden test set and pays in full only if the model passes | The lineage pattern sold as a service: pay for a result, not hours |
+| **Independent model evaluations** | AI labs, buyers comparing models, procurement teams | 2–3 Evaluate nodes run the same benchmark; results notarised on-chain | Neutral, reproduced scores are worth more than a lab's own claims |
+| **Protein folding** | Drug discovery, biotech, academic labs | Re-fold a sample within a tolerance | See the Fold template above |
+
+**Good fits with established competition**
+
+| Use case | How it's checked | Note |
+|---|---|---|
+| **3D rendering** | Re-render random tiles with the same seed and compare pixels | Render networks already exist; QRig competes on price and verification |
+| **Video transcoding** | Re-encode random segments with fixed settings; hashes match | Transcoding networks already exist; close to bit-exact |
+| **Transcription** (batch speech to text) | Re-run sample clips and compare transcripts | Podcasts, call centres, media archives |
+| **Image and video generation** (seeded) | Re-generate samples; compare perceptual hashes | Marketing and product shots; brand-safety questions sit with the buyer |
+| **Drug screening** (docking, binding prediction) | Re-score claimed hits | Folding's close relative; checking a hit is cheap |
+| **3D reconstruction** (photogrammetry, Gaussian splats) | Re-run sample regions within a tolerance | Surveying, construction, property listings |
+
+**Harder**
+
+- **Financial risk simulations:** seeded runs are reproducible, but regulated buyers won't use anonymous providers.
+- **Genomics:** outputs are checkable, but human genomes are among the most sensitive data there is. Only with the confidential tier.
+- **Weather and climate runs:** checkable within a tolerance, but buyers are few and specialised.
+- **Robotics and simulation RL:** big GPU demand, but results are very hard to verify.
+
+**Paying in dollars.** Many of these buyers will want to pay in stablecoins or fiat rather than QU. A peer-to-peer QU⇄stablecoin swap such as [QPipe](https://qpipe.org) (USDT, USDC or EURC) would be the on-ramp: pay in a stablecoin, swap to QU, run the job. QRig itself only ever handles QU.
+
 ### Later: a protein design lineage
 
 Design fits QGraft's lineage pattern. A lineage would name a target, a pinned scoring template and a hidden test set. Miners submit candidate sequences with a deposit. Evaluate nodes score them with the pinned template, which takes GPUs, so scoring runs on bonded Evaluate nodes rather than on computors. Candidates that beat the current best join a public, royalty-earning library, and anyone can re-score them. The open questions are whether model scores track real lab results closely enough to be worth paying for, and who pays for wet-lab validation.
@@ -223,7 +285,7 @@ Design fits QGraft's lineage pattern. A lineage would name a target, a pinned sc
 1. **Listings and escrow.** Bonds, booking, access hand-over, reputation, and settlement without challenges while the checker pool is small.
 2. **Challenges.** Hourly matrix challenges with bonded checkers and computor disputes, after calibrating matrix sizes on real GPUs.
 3. **Job templates.** Train, env-build and rollout images published by hash, with Evaluate jobs checking their outputs.
-4. **Verified jobs beyond LLMs.** The Fold template, Evaluate nodes and result exchange: `SubmitResult`, sample checks, delivery and holdback.
+4. **Verified jobs beyond LLMs.** The Fold template, Evaluate nodes and result exchange (`SubmitResult`, sample checks, delivery and holdback), then per-job bookings for ZK proofs with verifier nodes.
 5. **Confidential tier.** GPUs with confidential-computing modes for sensitive training data.
 
 ## Files
